@@ -54,6 +54,16 @@ runs:
             ]
           }
 
+    - name: Reclaim ~/.ssh
+      shell: bash
+      run: |
+        # A prior root/docker step in the pipeline can leave ~/.ssh owned by root:
+        # ssh-agent below then cannot create its socket there ("mkdir ~/.ssh/agent:
+        # Permission denied") and the deploy fails. Reclaim it before anything uses it.
+        mkdir -p "$HOME/.ssh" 2>/dev/null || sudo mkdir -p "$HOME/.ssh"
+        sudo chown -R "$(id -u):$(id -g)" "$HOME/.ssh" || true
+        chmod 700 "$HOME/.ssh"
+
     - name: Setup SSH Keys
       uses: webfactory/ssh-agent@v0.9.0
       with:
