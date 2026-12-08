@@ -1,5 +1,6 @@
 name: 'Deploy Action'
 description: 'A reusable GitHub Action for deploying to different environments.'
+
 inputs:
   ip:
     description: 'IP address for the environment'
@@ -25,7 +26,7 @@ inputs:
   git_ref:
     description: 'Git reference'
     required: true
-    
+
 runs:
   using: 'composite'
   steps:
@@ -52,43 +53,53 @@ runs:
               }
             ]
           }
-    
-    - name: Force update SSH known_hosts
-      run: |
-        # Assure l'existence et la propriété correcte
-        sudo mkdir -p "$HOME/.ssh"
-        sudo chown -R "$USER":"$(id -gn)" "$HOME/.ssh"
-        chmod 700 "$HOME/.ssh"
 
-        # (Ré)initialise known_hosts avec les bons droits
-        : > "$HOME/.ssh/known_hosts"
-        chmod 600 "$HOME/.ssh/known_hosts"
-        ssh-keygen -R ${{ inputs.ip }} || true
-        ssh-keyscan -H -t ed25519 ${{ inputs.ip }} > ~/.ssh/known_hosts
-      shell: bash
-
-
-    - name: Checkout
-      uses: actions/checkout@v3
-      with:
-        ref: ${{ inputs.git_ref }}
-    
-    - uses: ruby/setup-ruby@v1
-      with:
-        ruby-version: '3.3'
-        bundler-cache: true
-    
     - name: Setup SSH Keys
       uses: webfactory/ssh-agent@v0.9.0
       with:
         ssh-private-key: ${{ inputs.ssh_private_key }}
 
+    - name: Prepare SSH known_hosts
+      shell: bash
+      run: |
+        mkdir -p "$HOME/.ssh"
+        # A prior root/docker step in the pipeline can leave ~/.ssh owned by root,
+        # making the chmod below fail with "Operation not permitted" and reddening
+        # the whole deploy. Reclaim ownership first (sudo is available on the runner).
+        sudo chown -R "$(id -u):$(id -g)" "$HOME/.ssh" || true
+        chmod 700 "$HOME/.ssh"
+        touch "$HOME/.ssh/known_hosts"
+        chmod 644 "$HOME/.ssh/known_hosts"
+        ssh-keygen -R "${{ inputs.ip }}" -f "$HOME/.ssh/known_hosts" || true
+        ssh-keyscan -H -t ed25519 "${{ inputs.ip }}" >> "$HOME/.ssh/known_hosts" 2>/dev/null
+
+    - name: Fix workspace permissions before checkout
+      shell: bash
+      run: |
+        sudo chown -R "$(id -u)":"$(id -g)" "$GITHUB_WORKSPACE" || true
+        sudo chmod -R u+rwX "$GITHUB_WORKSPACE" || true
+
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.git_ref }}
+
+    - uses: ruby/setup-ruby@v1
+      with:
+        ruby-version: '3.3'
+        bundler-cache: true
+
+    - name: Test SSH
+      shell: bash
+      run: |
+        ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" www-data@${{ inputs.ip }} "echo OK"
+
     - name: Deploy
       id: deploy
+      shell: bash
       run: |
         BRANCH=${{ inputs.branch }} IP=${{ inputs.ip }} GIT_ORGANIZATION=${{ inputs.git_organization }} GIT_SHA=${{ github.sha }} bundle exec cap ${{ inputs.stage }} deploy
-      shell: bash
-    
+
     - uses: slackapi/slack-github-action@v1.25.0
       if: always()
       env:
